@@ -5,6 +5,12 @@ All notable changes to `@shukoilab/shukoi` will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.0.1](https://github.com/shukoilab/shukoi/compare/v1.0.0...v1.0.1) (2026-12-14)
+
+### Bug Fixes
+
+* **release:** preserve changelogTitle header in CHANGELOG.md ([422c5fd](https://github.com/shukoilab/shukoi/commit/422c5fd4a5fc4e487585a1ac8f3c8df0e4e59db3))
+
 ## 1.0.0 (2026-12-14)
 
 ### Features
