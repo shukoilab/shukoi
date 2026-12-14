@@ -5,6 +5,16 @@ All notable changes to `@shukoilab/shukoi` will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.1.0](https://github.com/shukoilab/shukoi/compare/v1.0.1...v1.1.0) (2026-12-14)
+
+### Features
+
+* **cli:** add AGENTS.md standard and include it in scaffolded projects ([abab01c](https://github.com/shukoilab/shukoi/commit/abab01c448e8fbe4315a3fdeb4a12cfaf7fab470))
+
+### Bug Fixes
+
+* **ci:** ignore auto-generated CHANGELOG.md in Biome ([cf7bf4e](https://github.com/shukoilab/shukoi/commit/cf7bf4e363e32a754378237883a7979798807b20))
+
 ## [1.0.1](https://github.com/shukoilab/shukoi/compare/v1.0.0...v1.0.1) (2026-12-14)
 
 ### Bug Fixes

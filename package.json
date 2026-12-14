@@ -1,6 +1,6 @@
 {
   "name": "@shukoilab/shukoi",
-  "version": "1.0.1",
+  "version": "1.1.0",
   "description": "Define your API once with Hono & Zod v4. Auto-generate OpenAPI 3.1, Scalar/Swagger docs, and an MCP Server for AI agents across Cloudflare Workers, Bun, Deno, Node.js, Vercel & Lambda.",
   "keywords": [
     "hono",
