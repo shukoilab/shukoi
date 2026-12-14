@@ -162,7 +162,7 @@ export function parseCliArgs(
 function renderRoutesTs(options: ScaffoldOptions): string {
   const mcpExpose =
     options.mcp && options.mcpPolicy === 'opt-in' ? ',\n  expose: { mcp: true }' : '';
-  return `import { defineEndpoint, respond } from 'shukoi';
+  return `import { defineEndpoint, respond } from '@shukoilab/shukoi';
 import { z } from 'zod';
 
 export const getHelloEndpoint = defineEndpoint({
@@ -206,18 +206,20 @@ function renderIndexTs(options: ScaffoldOptions): string {
   } else if (options.runtime === 'netlify') {
     imports.push("import { handle } from '@hono/netlify';");
   } else if (options.runtime === 'fastly') {
-    imports.push("import { fire } from '@hono/fastly';");
+    imports.push("import { fire } from 'hono/service-worker';");
   }
 
-  imports.push(`import { ${shukoiImports.join(', ')} } from 'shukoi';`);
+  imports.push(`import { ${shukoiImports.join(', ')} } from '@shukoilab/shukoi';`);
   if (options.mcp) {
-    imports.push("import { mcpPlugin } from 'shukoi/mcp';");
+    imports.push("import { mcpPlugin } from '@shukoilab/shukoi/mcp';");
   }
   if (options.openapi) {
-    imports.push("import { openApiPlugin } from 'shukoi/openapi';");
+    imports.push("import { openApiPlugin } from '@shukoilab/shukoi/openapi';");
   }
   imports.push("import { z } from 'zod';");
-  imports.push("import { getHelloEndpoint } from './routes.js';");
+  imports.push(
+    `import { getHelloEndpoint } from '${options.runtime === 'deno' ? './routes.ts' : './routes.js'}';`,
+  );
 
   const projectName = path.basename(path.resolve(options.dir));
   const openapiBlock = options.openapi
@@ -254,7 +256,7 @@ function renderIndexTs(options: ScaffoldOptions): string {
   const isServerRuntime =
     options.runtime === 'node' || options.runtime === 'bun' || options.runtime === 'deno';
   const envParseLine = isServerRuntime
-    ? `\nconst env = envSchema.parse(${options.runtime === 'deno' ? 'Deno.env.toObject()' : 'process.env'});`
+    ? `\nconst env = envSchema.parse(${options.runtime === 'deno' ? "typeof Deno !== 'undefined' ? Deno.env.toObject() : process.env" : 'process.env'});`
     : '';
   const opsBlock = isServerRuntime
     ? `  ops: {
@@ -289,33 +291,36 @@ export default app;`;
   registerGracefulShutdown(server, app);
 }`;
   } else if (options.runtime === 'deno') {
-    runtimeExport = `const ac = new AbortController();
-const server = Deno.serve(
-  {
-    hostname: app.config.ops.server.host,
-    port: app.config.ops.server.port,
-    signal: ac.signal,
-  },
-  app.fetch,
-);
-registerGracefulShutdown(server, app, { abortController: ac });
-
-export default app;`;
+    runtimeExport = `if (typeof Deno !== 'undefined' && app.config.environment.mode !== 'test') {
+  const ac = new AbortController();
+  const server = Deno.serve(
+    {
+      hostname: app.config.ops.server.host,
+      port: app.config.ops.server.port,
+      signal: ac.signal,
+    },
+    app.fetch,
+  );
+  registerGracefulShutdown(server, app, { abortController: ac });
+}`;
   } else if (options.runtime === 'vercel') {
-    runtimeExport = `export const GET = handle(app);
-export const POST = handle(app);
-export const PUT = handle(app);
-export const PATCH = handle(app);
-export const DELETE = handle(app);
-export const OPTIONS = handle(app);`;
+    runtimeExport = `export const GET = handle(app.hono);
+export const POST = handle(app.hono);
+export const PUT = handle(app.hono);
+export const PATCH = handle(app.hono);
+export const DELETE = handle(app.hono);
+export const OPTIONS = handle(app.hono);`;
   } else if (options.runtime === 'aws-lambda') {
-    runtimeExport = 'export const handler = streamHandle(app);';
+    runtimeExport =
+      "export const handler = app.config.environment.mode !== 'test' ? streamHandle(app.hono) : undefined;";
   } else if (options.runtime === 'lambda-edge') {
-    runtimeExport = 'export const handler = handle(app);';
+    runtimeExport = 'export const handler = handle(app.hono);';
   } else if (options.runtime === 'netlify') {
-    runtimeExport = 'export default handle(app);';
+    runtimeExport = 'export default handle(app.hono);';
   } else if (options.runtime === 'fastly') {
-    runtimeExport = 'fire(app);';
+    runtimeExport = `if (app.config.environment.mode !== 'test') {
+  fire(app.hono);
+}`;
   }
 
   return `${imports.join('\n')}
@@ -383,7 +388,7 @@ function renderRoutesTestTs(options: ScaffoldOptions): string {
   }
 
   return `import { describe, expect, it } from 'vitest';
-import { app } from './index.js';
+import { app } from '${options.runtime === 'deno' ? './index.ts' : './index.js'}';
 
 describe('API routes', () => {
   it('returns standardized envelope on /hello', async () => {
@@ -405,7 +410,7 @@ describe('API routes', () => {
 function renderPackageJson(options: ScaffoldOptions): string {
   const projectName = path.basename(path.resolve(options.dir));
   const deps: Record<string, string> = {
-    shukoi: '^0.1.0',
+    '@shukoilab/shukoi': '^1.0.0',
     hono: '^4.13.9 || ^5.0.0',
     zod: '^4.6.0',
   };
@@ -413,7 +418,7 @@ function renderPackageJson(options: ScaffoldOptions): string {
     typescript: options.knip ? '^5.8.0' : '^5.8.0 || ^7.0.0',
   };
   const scripts: Record<string, string> = {
-    typecheck: 'tsc --noEmit',
+    typecheck: options.runtime === 'deno' ? 'deno check src/index.ts' : 'tsc --noEmit',
   };
 
   if (options.runtime === 'node') {
@@ -434,8 +439,6 @@ function renderPackageJson(options: ScaffoldOptions): string {
     deps['@hono/lambda-edge'] = '^1.0.0';
   } else if (options.runtime === 'netlify') {
     deps['@hono/netlify'] = '^1.0.0';
-  } else if (options.runtime === 'fastly') {
-    deps['@hono/fastly'] = '^1.0.0';
   }
 
   if (options.openapi) {
@@ -563,6 +566,7 @@ LOG_LEVEL=info
           moduleResolution: 'NodeNext',
           rootDir: 'src',
           ...(runtimeTypes ? { types: runtimeTypes } : {}),
+          ...(options.runtime === 'deno' ? { allowImportingTsExtensions: true } : {}),
           strict: true,
           noUncheckedIndexedAccess: true,
           exactOptionalPropertyTypes: true,
@@ -609,7 +613,7 @@ export default defineConfig({
       `${JSON.stringify(
         {
           $schema: './node_modules/@biomejs/biome/configuration_schema.json',
-          files: { includes: ['**', '!dist', '!coverage'] },
+          files: { includes: ['**', '!dist', '!coverage', '!template.yaml'] },
           formatter: { enabled: true, indentStyle: 'space', indentWidth: 2, lineWidth: 100 },
           javascript: { formatter: { quoteStyle: 'single' } },
           json: { formatter: { expand: 'always' } },
@@ -628,6 +632,9 @@ export default defineConfig({
       `${JSON.stringify(
         {
           $schema: 'https://unpkg.com/knip@5/schema.json',
+          ...(options.runtime === 'cloudflare' && options.vitest
+            ? { entry: ['src/index.ts', 'src/**/*.test.ts'] }
+            : {}),
           project: ['src/**/*.ts'],
           ignoreDependencies: ['hono'],
         },
@@ -709,9 +716,10 @@ language = "javascript"
       'deno.json',
       `${JSON.stringify(
         {
+          nodeModulesDir: 'auto',
           tasks: {
-            dev: 'deno run --watch --env-file=.env --allow-net --allow-env src/index.ts',
-            start: 'deno run --allow-net --allow-env src/index.ts',
+            dev: 'deno run --watch --env-file=.env --allow-net --allow-env --allow-read src/index.ts',
+            start: 'deno run --allow-net --allow-env --allow-read src/index.ts',
           },
         },
         null,

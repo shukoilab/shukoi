@@ -42,7 +42,7 @@ Any individual control can be tuned or explicitly disabled (`false` or `{ enable
 
 ## Provenance & Supply Chain Verification
 
-`shukoi` releases are published from GitHub Actions via **npm OIDC Trusted Publishing** (zero static `NPM_TOKEN` secrets) with **SLSA Build Level 3** provenance and a 7-day dependency cooldown (`.npmrc` `min-release-age=7` and `ncu --cooldown 7d`).
+`shukoi` releases are published from GitHub Actions via `semantic-release` (using `NPM_TOKEN` / npm Trusted Publishing) with a 7-day dependency cooldown (`.npmrc` `min-release-age=7` and `ncu --cooldown 7d`).
 
 Verify installed package signatures and provenance with:
 

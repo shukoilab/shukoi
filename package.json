@@ -1,6 +1,6 @@
 {
-  "name": "shukoi",
-  "version": "0.1.0",
+  "name": "@shukoilab/shukoi",
+  "version": "1.0.0",
   "description": "Define your API once with Hono & Zod v4. Auto-generate OpenAPI 3.1, Scalar/Swagger docs, and an MCP Server for AI agents across Cloudflare Workers, Bun, Deno, Node.js, Vercel & Lambda.",
   "keywords": [
     "hono",
@@ -67,6 +67,9 @@
     "CHANGELOG.md",
     "LICENSE"
   ],
+  "publishConfig": {
+    "access": "public"
+  },
   "scripts": {
     "build": "rm -rf dist && tsc -p tsconfig.build.json && chmod +x dist/cli.js",
     "test": "vitest run",
@@ -125,9 +128,13 @@
     "@hono/zod-openapi": "^1.6.4",
     "@modelcontextprotocol/server": "^2.4.0",
     "@scalar/hono-api-reference": "^0.12.30",
+    "@semantic-release/changelog": "^7.0.0",
+    "@semantic-release/git": "^11.0.1",
     "@types/node": "^24.0.0 || ^26.0.0",
     "@vitest/coverage-v8": "^5.1.0",
+    "conventional-changelog-conventionalcommits": "^10.4.1",
     "knip": "^5.88.1",
+    "semantic-release": "^25.0.9",
     "typescript": "^5.8.0",
     "vitest": "^5.1.0"
   }

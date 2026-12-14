@@ -481,11 +481,12 @@ export function resolveRuntimeEnv<TEnv extends Record<string, unknown>>(
   envSchema: z.ZodType<TEnv> | undefined,
   cache: WeakMap<object, TEnv>,
 ): TEnv {
-  const rawSource: Record<string, unknown> =
+  const rawEnv =
     c !== undefined
-      ? (env(c) as Record<string, unknown>)
-      : (((globalThis as { process?: { env?: Record<string, unknown> } }).process?.env ??
-          {}) as Record<string, unknown>);
+      ? (env(c) as Record<string, unknown> | undefined)
+      : (globalThis as { process?: { env?: Record<string, unknown> } }).process?.env;
+  const rawSource: Record<string, unknown> =
+    typeof rawEnv === 'object' && rawEnv !== null ? rawEnv : {};
 
   if (!envSchema) {
     return rawSource as TEnv;

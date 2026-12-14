@@ -13,9 +13,9 @@ Thank you for contributing to `shukoi` by `shukoilab`!
 `shukoi` enforces a strict unidirectional dependency DAG:
 
 - `src/core/*` has **zero** imports from `src/openapi.ts`, `src/mcp.ts`, or `src/cli.ts`, and zero optional protocol SDK imports.
-- `src/index.ts` re-exports the public `"shukoi"` API from `src/core/*`.
-- `src/openapi.ts` (`"shukoi/openapi"`) and `src/mcp.ts` (`"shukoi/mcp"`) depend only on `src/core/*` and their respective optional peer dependencies.
-- `src/cli.ts` (`shukoi` bin) depends on `@clack/prompts` and `templates/`.
+- `src/index.ts` re-exports the public `"@shukoilab/shukoi"` API from `src/core/*`.
+- `src/openapi.ts` (`"@shukoilab/shukoi/openapi"`) and `src/mcp.ts` (`"@shukoilab/shukoi/mcp"`) depend only on `src/core/*` and their respective optional peer dependencies.
+- `src/cli.ts` (`shukoi` bin) depends on `@clack/prompts` and Node built-ins.
 
 ## Mandatory Conventional Commits
 

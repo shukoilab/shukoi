@@ -80,7 +80,7 @@ function patchTarballDep(projectDir: string, tarballPath: string): void {
   const pkg = JSON.parse(readFileSync(pkgPath, 'utf8')) as {
     dependencies: Record<string, string>;
   };
-  pkg.dependencies.shukoi = `file:${tarballPath}`;
+  pkg.dependencies['@shukoilab/shukoi'] = `file:${tarballPath}`;
   writeFileSync(pkgPath, `${JSON.stringify(pkg, null, 2)}\n`);
 }
 
@@ -156,19 +156,19 @@ describe('CLI E2E scaffold, install, verify, and live execution', () => {
         expect(indexTs).toContain('export default { fetch: app.fetch }');
       } else if (runtime === 'vercel') {
         expect(pkg.dependencies['@hono/vercel']).toBeDefined();
-        expect(indexTs).toContain('export const GET = handle(app)');
+        expect(indexTs).toContain('export const GET = handle(app.hono)');
       } else if (runtime === 'aws-lambda') {
         expect(pkg.dependencies['@hono/aws-lambda']).toBeDefined();
-        expect(indexTs).toContain('streamHandle(app)');
+        expect(indexTs).toContain('streamHandle(app.hono)');
       } else if (runtime === 'lambda-edge') {
         expect(pkg.dependencies['@hono/lambda-edge']).toBeDefined();
-        expect(indexTs).toContain('export const handler = handle(app)');
+        expect(indexTs).toContain('export const handler = handle(app.hono)');
       } else if (runtime === 'netlify') {
         expect(pkg.dependencies['@hono/netlify']).toBeDefined();
-        expect(indexTs).toContain('export default handle(app)');
+        expect(indexTs).toContain('export default handle(app.hono)');
       } else if (runtime === 'fastly') {
-        expect(pkg.dependencies['@hono/fastly']).toBeDefined();
-        expect(indexTs).toContain('fire(app)');
+        expect(indexTs).toContain("from 'hono/service-worker'");
+        expect(indexTs).toContain('fire(app.hono)');
       }
     }
   });
@@ -382,4 +382,79 @@ describe('CLI E2E scaffold, install, verify, and live execution', () => {
       await stopChild(child);
     }
   }, 120_000);
+
+  it('installs, verifies, and serves live endpoints on Deno when available', async () => {
+    const denoBin = resolveBin('deno', '/home/shukoi/.deno/bin/deno');
+    if (!denoBin) return;
+
+    const denoDir = path.join(tmpRoot, 'e2e-deno');
+    execFileSync(
+      'node',
+      [CLI_PATH, 'init', denoDir, '--runtime', 'deno', '--yes', '--no-install'],
+      {
+        stdio: 'pipe',
+      },
+    );
+    patchTarballDep(denoDir, tarballPath);
+    const denoJsonPath = path.join(denoDir, 'deno.json');
+    const denoJson = JSON.parse(readFileSync(denoJsonPath, 'utf8')) as Record<string, unknown>;
+    denoJson.nodeModulesDir = 'manual';
+    writeFileSync(denoJsonPath, `${JSON.stringify(denoJson, null, 2)}\n`);
+    const denoEnv = {
+      ...process.env,
+      PATH: `${path.dirname(denoBin)}:${process.env.PATH ?? ''}`,
+    };
+    execFileSync('npm', ['install', '--no-audit', '--no-fund'], {
+      cwd: denoDir,
+      env: denoEnv,
+      stdio: 'pipe',
+    });
+    execFileSync('npm', ['run', 'verify'], { cwd: denoDir, env: denoEnv, stdio: 'pipe' });
+
+    const port = await getFreePort();
+    const child = spawn(
+      denoBin,
+      ['run', '--allow-net', '--allow-env', '--allow-read', 'src/index.ts'],
+      {
+        cwd: denoDir,
+        env: { ...denoEnv, PORT: String(port), NODE_ENV: 'development' },
+        stdio: 'pipe',
+      },
+    );
+    try {
+      const base = `http://127.0.0.1:${port}`;
+      const hz = await waitForHealthz(base);
+      expect(hz.status).toBe(200);
+      const hello = (await (await fetch(`${base}/hello?name=deno-e2e`)).json()) as {
+        ok: boolean;
+        data: { message: string };
+      };
+      expect(hello.ok).toBe(true);
+      expect(hello.data.message).toBe('Hello, deno-e2e!');
+    } finally {
+      await stopChild(child);
+    }
+  }, 120_000);
+
+  it('installs and verifies Cloudflare Workers (workerd) and all edge/serverless runtimes', () => {
+    const cloudEdgeRuntimes = [
+      'cloudflare',
+      'vercel',
+      'aws-lambda',
+      'lambda-edge',
+      'netlify',
+      'fastly',
+      'universal',
+    ] as const;
+
+    for (const runtime of cloudEdgeRuntimes) {
+      const dir = path.join(tmpRoot, `e2e-${runtime}`);
+      execFileSync('node', [CLI_PATH, 'init', dir, '--runtime', runtime, '--yes', '--no-install'], {
+        stdio: 'pipe',
+      });
+      patchTarballDep(dir, tarballPath);
+      execFileSync('npm', ['install', '--no-audit', '--no-fund'], { cwd: dir, stdio: 'pipe' });
+      execFileSync('npm', ['run', 'verify'], { cwd: dir, stdio: 'pipe' });
+    }
+  }, 240_000);
 });

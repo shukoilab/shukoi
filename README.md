@@ -1,6 +1,6 @@
-# shukoi
+# @shukoilab/shukoi
 
-[![npm version](https://img.shields.io/npm/v/shukoi.svg)](https://www.npmjs.com/package/shukoi)
+[![npm version](https://img.shields.io/npm/v/@shukoilab/shukoi.svg)](https://www.npmjs.com/package/@shukoilab/shukoi)
 [![CI](https://github.com/shukoilab/shukoi/actions/workflows/ci.yml/badge.svg)](https://github.com/shukoilab/shukoi/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](./LICENSE)
 
@@ -9,7 +9,7 @@
 ## 30-Second Quickstart
 
 ```bash
-npx shukoi init my-api
+npx @shukoilab/shukoi init my-api
 cd my-api
 npm run verify
 ```
@@ -17,9 +17,9 @@ npm run verify
 ## Define Once -> HTTP + OpenAPI 3.1 + Scalar + MCP
 
 ```ts
-import { createApp, defineEndpoint, respond } from 'shukoi';
-import { openApiPlugin } from 'shukoi/openapi';
-import { mcpPlugin } from 'shukoi/mcp';
+import { createApp, defineEndpoint, respond } from '@shukoilab/shukoi';
+import { openApiPlugin } from '@shukoilab/shukoi/openapi';
+import { mcpPlugin } from '@shukoilab/shukoi/mcp';
 import { z } from 'zod';
 
 const getUser = defineEndpoint({
@@ -48,18 +48,18 @@ const app = await createApp({
 
 ## Supported Runtimes & Self-Hosting Matrix
 
-| Target                             | Adapter              | Probes & Graceful Drain          | Compression              |
-| :--------------------------------- | :------------------- | :------------------------------- | :----------------------- |
-| **Node.js (22.12+ / 24 / 26 LTS)** | `@hono/node-server`  | `/healthz`, `/readyz`, `SIGTERM` | `hono/compress` (auto)   |
-| **Bun**                            | Native `Bun.serve`   | `/healthz`, `/readyz`, `SIGTERM` | `hono/compress` (auto)   |
-| **Deno**                           | Native `Deno.serve`  | `/healthz`, `/readyz`, `SIGTERM` | `hono/compress` (auto)   |
-| **Cloudflare Workers**             | Web Standard `fetch` | `/healthz`, `/readyz`            | CDN native (auto-bypass) |
-| **Vercel**                         | `@hono/vercel`       | `/healthz`, `/readyz`            | CDN native (auto-bypass) |
-| **AWS Lambda**                     | `@hono/aws-lambda`   | `/healthz`, `/readyz`            | `hono/compress` (auto)   |
-| **AWS Lambda@Edge**                | `@hono/lambda-edge`  | `/healthz`, `/readyz`            | CDN native               |
-| **Netlify**                        | `@hono/netlify`      | `/healthz`, `/readyz`            | CDN native (auto-bypass) |
-| **Fastly Compute**                 | `@hono/fastly`       | `/healthz`, `/readyz`            | CDN native (auto-bypass) |
-| **Universal / WinterTC**           | Web Standard `fetch` | `/healthz`, `/readyz`            | Configurable             |
+| Target                             | Adapter               | Probes & Graceful Drain          | Compression              |
+| :--------------------------------- | :-------------------- | :------------------------------- | :----------------------- |
+| **Node.js (22.12+ / 24 / 26 LTS)** | `@hono/node-server`   | `/healthz`, `/readyz`, `SIGTERM` | `hono/compress` (auto)   |
+| **Bun**                            | Native `Bun.serve`    | `/healthz`, `/readyz`, `SIGTERM` | `hono/compress` (auto)   |
+| **Deno**                           | Native `Deno.serve`   | `/healthz`, `/readyz`, `SIGTERM` | `hono/compress` (auto)   |
+| **Cloudflare Workers**             | Web Standard `fetch`  | `/healthz`, `/readyz`            | CDN native (auto-bypass) |
+| **Vercel**                         | `@hono/vercel`        | `/healthz`, `/readyz`            | CDN native (auto-bypass) |
+| **AWS Lambda**                     | `@hono/aws-lambda`    | `/healthz`, `/readyz`            | `hono/compress` (auto)   |
+| **AWS Lambda@Edge**                | `@hono/lambda-edge`   | `/healthz`, `/readyz`            | CDN native               |
+| **Netlify**                        | `@hono/netlify`       | `/healthz`, `/readyz`            | CDN native (auto-bypass) |
+| **Fastly Compute**                 | `hono/service-worker` | `/healthz`, `/readyz`            | CDN native (auto-bypass) |
+| **Universal / WinterTC**           | Web Standard `fetch`  | `/healthz`, `/readyz`            | Configurable             |
 
 ## Default Security & Performance (100% Configurable / Disableable)
 
