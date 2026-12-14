@@ -85,7 +85,7 @@
     "ci:check": "biome ci .",
     "unused": "knip",
     "typecheck": "tsc --noEmit",
-    "verify": "npm run ci:check && npm run typecheck && npm run test:types && npm run unused && npm run test:coverage"
+    "verify": "npm run build && npm run ci:check && npm run typecheck && npm run test:types && npm run unused && npm run test:coverage"
   },
   "dependencies": {
     "@clack/prompts": "^1.9.0",

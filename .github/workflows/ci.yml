@@ -26,7 +26,6 @@ jobs:
       - run: npm run verify
       - run: npm run test:leak
       - run: npm run test:perf
-      - run: npm run build
 
   parity-bun:
     name: Runtime Parity (Bun)
@@ -35,6 +34,7 @@ jobs:
       - uses: actions/checkout@v7
       - uses: oven-sh/setup-bun@v2
       - run: bun install --frozen-lockfile
+      - run: bun run build
       - run: bun run tests/parity/runtime-parity.ts
 
   parity-deno:
@@ -50,4 +50,5 @@ jobs:
           node-version: "24"
           cache: npm
       - run: npm ci
+      - run: npm run build
       - run: deno run --allow-net --allow-env --allow-read tests/parity/runtime-parity.ts
