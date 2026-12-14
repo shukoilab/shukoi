@@ -1,0 +1,88 @@
+name: Dependency Update
+
+on:
+  schedule:
+    - cron: "0 2 * * 1"
+  workflow_dispatch:
+    inputs:
+      target:
+        description: Update target
+        type: choice
+        default: latest
+        options: [latest, minor]
+      cooldown:
+        description: Release cooldown window
+        type: string
+        default: 7d
+      doctor_fallback:
+        description: Run ncu --doctor on failure
+        type: boolean
+        default: true
+
+concurrency:
+  group: release-master
+  cancel-in-progress: false
+
+permissions:
+  id-token: write
+  contents: write
+  issues: write
+  pull-requests: write
+
+jobs:
+  check-and-update:
+    runs-on: ubuntu-latest
+    outputs:
+      updated: ${{ steps.ncu.outputs.updated }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "26"
+      - id: ncu
+        run: |
+          TARGET="${{ inputs.target || 'latest' }}"
+          COOLDOWN="${{ inputs.cooldown || '7d' }}"
+          npx npm-check-updates@^23.1.1 -u --target "$TARGET" --cooldown "$COOLDOWN" --reject knip,typescript
+          npm install --min-release-age=7
+          if git diff --quiet package.json package-lock.json; then
+            echo "updated=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          echo "updated=true" >> "$GITHUB_OUTPUT"
+      - if: steps.ncu.outputs.updated == 'true'
+        id: verify
+        continue-on-error: true
+        run: |
+          npm run verify
+          npm run test:leak
+          npm run test:perf
+          npm run build
+      - if: steps.ncu.outputs.updated == 'true' && steps.verify.outcome == 'success'
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add package.json package-lock.json
+          git commit -m "fix(deps): update dependencies to latest verified versions"
+          git pull --rebase origin master
+          git push origin master
+      - if: steps.ncu.outputs.updated == 'true' && steps.verify.outcome != 'success'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          if [ "${{ inputs.doctor_fallback || 'true' }}" = "true" ]; then
+            npx npm-check-updates@^23.1.1 --doctor -u --cooldown "${{ inputs.cooldown || '7d' }}" --reject knip,typescript || true
+          fi
+          gh issue create \
+            --title "chore(deps): automated dependency update failed verification" \
+            --label "dependencies" \
+            --body "Weekly cooldown-gated dependency update failed CI verification. \`master\` was left untouched." || true
+          exit 1
+
+  trigger-release:
+    needs: check-and-update
+    if: needs.check-and-update.outputs.updated == 'true'
+    uses: ./.github/workflows/release.yml
+    secrets: inherit

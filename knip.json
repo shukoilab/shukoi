@@ -1,0 +1,15 @@
+{
+  "$schema": "https://unpkg.com/knip@5/schema.json",
+  "entry": [
+    "src/index.ts",
+    "src/openapi.ts",
+    "src/mcp.ts",
+    "src/cli.ts",
+    "tests/types/**/*.test-d.ts",
+    "tests/perf/**/*.bench.ts",
+    "tests/e2e/**/*.test.ts"
+  ],
+  "project": ["src/**/*.ts", "tests/**/*.ts"],
+  "ignoreDependencies": ["@hono/node-server", "@modelcontextprotocol/sdk"],
+  "ignoreBinaries": ["semantic-release"]
+}

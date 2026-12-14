@@ -1,0 +1,134 @@
+{
+  "name": "shukoi",
+  "version": "0.1.0",
+  "description": "Define your API once with Hono & Zod v4. Auto-generate OpenAPI 3.1, Scalar/Swagger docs, and an MCP Server for AI agents across Cloudflare Workers, Bun, Deno, Node.js, Vercel & Lambda.",
+  "keywords": [
+    "hono",
+    "zod",
+    "openapi",
+    "openapi-3.1",
+    "swagger",
+    "scalar",
+    "mcp",
+    "mcp-server",
+    "model-context-protocol",
+    "ai-agents",
+    "typescript",
+    "api-framework",
+    "microframework",
+    "rest-api",
+    "type-safe",
+    "serverless",
+    "edge",
+    "cloudflare-workers",
+    "bun",
+    "deno",
+    "nodejs",
+    "vercel",
+    "aws-lambda",
+    "web-standards"
+  ],
+  "license": "MIT",
+  "author": "shukoilab <shukoilab@proton.me>",
+  "homepage": "https://github.com/shukoilab/shukoi#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/shukoilab/shukoi.git"
+  },
+  "bugs": {
+    "url": "https://github.com/shukoilab/shukoi/issues"
+  },
+  "type": "module",
+  "sideEffects": false,
+  "engines": {
+    "node": ">=22.12.0"
+  },
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    },
+    "./openapi": {
+      "types": "./dist/openapi.d.ts",
+      "import": "./dist/openapi.js"
+    },
+    "./mcp": {
+      "types": "./dist/mcp.d.ts",
+      "import": "./dist/mcp.js"
+    }
+  },
+  "bin": {
+    "shukoi": "./dist/cli.js"
+  },
+  "files": [
+    "dist",
+    "templates",
+    "README.md",
+    "CHANGELOG.md",
+    "LICENSE"
+  ],
+  "scripts": {
+    "build": "rm -rf dist && tsc -p tsconfig.build.json && chmod +x dist/cli.js",
+    "test": "vitest run",
+    "test:e2e": "vitest run --config vitest.e2e.config.ts",
+    "test:watch": "vitest",
+    "test:types": "vitest run --typecheck --typecheck.only",
+    "test:coverage": "vitest run --coverage",
+    "test:perf": "vitest bench --run",
+    "test:leak": "NODE_OPTIONS=--expose-gc vitest run tests/perf/memory-leak.test.ts",
+    "lint": "biome lint .",
+    "format": "biome format --write .",
+    "check": "biome check --write .",
+    "ci:check": "biome ci .",
+    "unused": "knip",
+    "typecheck": "tsc --noEmit",
+    "verify": "npm run ci:check && npm run typecheck && npm run test:types && npm run unused && npm run test:coverage"
+  },
+  "dependencies": {
+    "@clack/prompts": "^1.9.0",
+    "hono": "^4.13.9 || ^5.0.0",
+    "zod": "^4.6.0"
+  },
+  "peerDependencies": {
+    "@hono/mcp": "^0.4.0",
+    "@hono/swagger-ui": "^0.6.3",
+    "@hono/zod-openapi": "^1.6.4",
+    "@modelcontextprotocol/sdk": "^1.32.0",
+    "@modelcontextprotocol/server": "^2.4.0",
+    "@scalar/hono-api-reference": "^0.12.30"
+  },
+  "peerDependenciesMeta": {
+    "@hono/mcp": {
+      "optional": true
+    },
+    "@hono/swagger-ui": {
+      "optional": true
+    },
+    "@hono/zod-openapi": {
+      "optional": true
+    },
+    "@modelcontextprotocol/sdk": {
+      "optional": true
+    },
+    "@modelcontextprotocol/server": {
+      "optional": true
+    },
+    "@scalar/hono-api-reference": {
+      "optional": true
+    }
+  },
+  "devDependencies": {
+    "@biomejs/biome": "^2.6.0",
+    "@hono/mcp": "^0.4.0",
+    "@hono/node-server": "^2.1.0",
+    "@hono/swagger-ui": "^0.6.3",
+    "@hono/zod-openapi": "^1.6.4",
+    "@modelcontextprotocol/server": "^2.4.0",
+    "@scalar/hono-api-reference": "^0.12.30",
+    "@types/node": "^24.0.0 || ^26.0.0",
+    "@vitest/coverage-v8": "^5.1.0",
+    "knip": "^5.88.1",
+    "typescript": "^5.8.0",
+    "vitest": "^5.1.0"
+  }
+}
