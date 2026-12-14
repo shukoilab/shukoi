@@ -14,7 +14,8 @@
       "!.vercel",
       "!templates",
       "!.agent",
-      "!intern-docs"
+      "!intern-docs",
+      "!CHANGELOG.md"
     ]
   },
   "formatter": {
