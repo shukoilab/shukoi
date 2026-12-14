@@ -1,3 +1,15 @@
+## 1.0.0 (2026-12-14)
+
+### Features
+
+* initial shukoi framework, OpenAPI/MCP plugins, CLI scaffolder, and test suites ([170cf9a](https://github.com/shukoilab/shukoi/commit/170cf9ad7c9196ac4788fcb50dafd25818feec48))
+* prepare @shukoilab/shukoi v1.0.0 release with semantic-release and runtime E2E parity ([d9fd020](https://github.com/shukoilab/shukoi/commit/d9fd020ab7b991bb34217a18ba86e95b0cc2695a))
+
+### Bug Fixes
+
+* **ci:** build dist before verify and runtime parity checks ([50fdde0](https://github.com/shukoilab/shukoi/commit/50fdde03f6a93c6eb61cdecf75980f33323716a3))
+* **release:** align conventional-changelog-conventionalcommits with writer v8 ([2e27d43](https://github.com/shukoilab/shukoi/commit/2e27d4305347862ca2e44cebc5195f3b555d48b2))
+
 # Changelog
 
 All notable changes to `@shukoilab/shukoi` will be documented in this file.
