@@ -1,4 +1,4 @@
-import { existsSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -229,6 +229,13 @@ describe('OpenAPI, MCP & CLI plugins', () => {
       expect(existsSync(path.join(nodeDir, 'Dockerfile'))).toBe(true);
       expect(existsSync(path.join(nodeDir, 'biome.json'))).toBe(true);
       expect(existsSync(path.join(nodeDir, 'knip.json'))).toBe(true);
+      expect(existsSync(path.join(nodeDir, 'AGENTS.md'))).toBe(true);
+      const agentsMd = readFileSync(path.join(nodeDir, 'AGENTS.md'), 'utf8');
+      expect(agentsMd).toContain('@shukoilab/shukoi');
+      expect(agentsMd).toContain('Zod v4');
+      expect(agentsMd).toContain('No Race Conditions');
+      expect(agentsMd).toContain('No Memory Leaks');
+      expect(agentsMd).toContain('No Zombie Processes');
       expect(existsSync(path.join(nodeDir, 'wrangler.toml'))).toBe(false);
 
       const cfDir = path.join(tmpRoot, 'cf-app');

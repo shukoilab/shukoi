@@ -653,13 +653,7 @@ export default defineConfig({
   }
 
   if (options.agents) {
-    files.set(
-      'AGENTS.md',
-      `# ${projectName} Agent Guide
-
-Run \`npm run verify\` before completing any task.
-`,
-    );
+    files.set('AGENTS.md', renderAgentsMd(projectName, options));
   }
 
   // Runtime-specific platform config (ONLY for selected runtime)
@@ -729,6 +723,44 @@ language = "javascript"
   }
 
   return files;
+}
+
+function renderAgentsMd(projectName: string, options: ScaffoldOptions): string {
+  const plugins = [
+    options.openapi ? '`@shukoilab/shukoi/openapi` (`@hono/zod-openapi`)' : null,
+    options.mcp ? '`@shukoilab/shukoi/mcp` (`@hono/mcp`)' : null,
+  ]
+    .filter((v): v is string => v !== null)
+    .join(', ');
+  const verifyCmd = options.pm === 'npm' ? 'npm run verify' : `${options.pm} run verify`;
+
+  return `# ${projectName} — AGENTS.md
+
+Authoritative engineering guide for AI coding agents working in \`${projectName}\`.
+
+## 1. Framework & Dependency Standards
+
+- **Core**: \`@shukoilab/shukoi\` built on **Hono** (Web Standards \`Request\`/\`Response\`) and **Zod v4** (\`zod\`).${plugins ? `\n- **Plugins**: ${plugins}.` : ''}
+- **Target Runtime**: \`${options.runtime}\` — keep handlers Web-Standard and runtime-portable; avoid Node-only APIs in shared route/business logic.
+- **Contracts**: Define every endpoint with \`defineEndpoint({ input, output, handler })\` using Zod v4 schemas and return typed envelopes via \`respond.*\`.
+- **Zero Extra Dependencies**: Reuse \`@shukoilab/shukoi\`, Hono, Zod v4, and platform primitives before adding new packages.
+
+## 2. Mandatory Engineering Invariants
+
+1. **Complete Business Logic**: Cover all scenarios (happy path, secondary variants, null/empty/boundary values, malformed input, concurrency/idempotency, and downstream timeouts/failures). Never write happy-path-only code or swallow errors.
+2. **Zero Guesswork & Zero Hardcoding**: Verify installed library types before coding. Externalize all secrets, URLs, timeouts, limits, and feature flags into validated config/env schemas.
+3. **Zero Outdated or Unused Code**: Keep zero dead exports, unused dependencies, or debug leftovers.
+4. **Enterprise Security**: Enforce AuthN/AuthZ on boundaries, strict Zod v4 validation, secure headers, rate/body limits, and zero PII/secret/stack-trace leaks in logs or responses.
+5. **Ultra-Fast Performance & Runtime Safety**:
+   - **No Race Conditions**: Keep shared state race-free and lifecycle operations idempotent.
+   - **No Memory Leaks**: Bound caches/buffers and deterministically clean up timers, listeners, and streams on both success and error paths.
+   - **No Zombie Processes**: Propagate \`AbortSignal\`/timeouts, call \`.unref?.()\` on background timers, and drain servers cleanly via \`registerGracefulShutdown()\`.
+6. **Maintainable & Modular**: Keep functions small, cohesive, and well-typed with accurate JSDoc contracts on public APIs.
+
+## 3. Verification Gatekeeper
+
+Run \`${verifyCmd}\` before completing any task; all lint, typecheck, dead-code, and test checks must exit \`0\`.
+`;
 }
 
 /**
@@ -859,7 +891,7 @@ Options:
       vitest: parsed.vitest ?? true,
       biome: parsed.biome ?? true,
       knip: parsed.knip ?? true,
-      agents: parsed.agents ?? false,
+      agents: parsed.agents ?? true,
       pm: defaultPm,
       install: parsed.install ?? false,
       yes: true,
@@ -1004,7 +1036,7 @@ Options:
       { value: 'knip', label: 'Dead-Code Analysis (Knip 6)' },
       { value: 'agents', label: 'Agent Guide (AGENTS.md)' },
     ],
-    initialValues: ['vitest', 'biome', 'knip'],
+    initialValues: ['vitest', 'biome', 'knip', 'agents'],
     required: false,
   });
 
