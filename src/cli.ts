@@ -2,9 +2,13 @@
 import { spawn } from 'node:child_process';
 import { existsSync, realpathSync } from 'node:fs';
 import { mkdir, readdir, rm, writeFile } from 'node:fs/promises';
+import { createRequire } from 'node:module';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import * as p from '@clack/prompts';
+
+const require = createRequire(import.meta.url);
+const pkg = require('../package.json') as { readonly version: string };
 
 export type RuntimeTarget =
   | 'node'
@@ -205,8 +209,6 @@ function renderIndexTs(options: ScaffoldOptions): string {
     imports.push("import { handle } from '@hono/lambda-edge';");
   } else if (options.runtime === 'netlify') {
     imports.push("import { handle } from '@hono/netlify';");
-  } else if (options.runtime === 'fastly') {
-    imports.push("import { fire } from 'hono/service-worker';");
   }
 
   imports.push(`import { ${shukoiImports.join(', ')} } from '@shukoilab/shukoi';`);
@@ -216,10 +218,11 @@ function renderIndexTs(options: ScaffoldOptions): string {
   if (options.openapi) {
     imports.push("import { openApiPlugin } from '@shukoilab/shukoi/openapi';");
   }
+  if (options.runtime === 'fastly') {
+    imports.push("import { fire } from 'hono/service-worker';");
+  }
   imports.push("import { z } from 'zod';");
-  imports.push(
-    `import { getHelloEndpoint } from '${options.runtime === 'deno' ? './routes.ts' : './routes.js'}';`,
-  );
+  imports.push("import { getHelloEndpoint } from './routes.ts';");
 
   const projectName = path.basename(path.resolve(options.dir));
   const openapiBlock = options.openapi
@@ -235,6 +238,8 @@ function renderIndexTs(options: ScaffoldOptions): string {
     enabled: true,
     path: '/docs',
     ui: '${options.docs}',
+    // Starter template keeps docs public; add docs.middleware before exposing private APIs
+    unsafeAllowPublicInProd: true,
   },`
       : '';
   const mcpBlock = options.mcp
@@ -242,7 +247,11 @@ function renderIndexTs(options: ScaffoldOptions): string {
     enabled: true,
     path: '/mcp',
     mode: 'stateless',
-    policy: '${options.mcpPolicy}',
+    policy: '${options.mcpPolicy}',${
+      options.mcpPolicy === 'all'
+        ? "\n    // Starter template keeps MCP 'all' open; add mcp.middleware before production deploy\n    unsafeAllowUnauthenticatedAllInProd: true,"
+        : ''
+    }
   },`
     : '';
 
@@ -388,7 +397,7 @@ function renderRoutesTestTs(options: ScaffoldOptions): string {
   }
 
   return `import { describe, expect, it } from 'vitest';
-import { app } from '${options.runtime === 'deno' ? './index.ts' : './index.js'}';
+import { app } from './index.ts';
 
 describe('API routes', () => {
   it('returns standardized envelope on /hello', async () => {
@@ -407,10 +416,40 @@ describe('API routes', () => {
 `;
 }
 
+const TSC_BUILD_RUNTIMES: ReadonlySet<RuntimeTarget> = new Set([
+  'node',
+  'vercel',
+  'aws-lambda',
+  'lambda-edge',
+  'netlify',
+  'universal',
+]);
+
+function getKnipIgnoredBinaries(options: ScaffoldOptions): string[] {
+  const binaries: string[] = [];
+  if (options.runtime === 'bun') binaries.push('bun');
+  else if (options.runtime === 'deno') binaries.push('deno');
+  else if (options.runtime === 'vercel') binaries.push('vercel');
+  else if (options.runtime === 'aws-lambda') binaries.push('sam');
+  else if (options.runtime === 'netlify') binaries.push('netlify');
+  else if (options.runtime === 'fastly') binaries.push('fastly');
+  else if (options.runtime === 'universal') {
+    if (options.pm === 'bun') binaries.push('bun');
+    else if (options.pm === 'deno') binaries.push('deno');
+  }
+  if (
+    options.docker &&
+    (options.runtime === 'node' || options.runtime === 'bun' || options.runtime === 'deno')
+  ) {
+    binaries.push('docker');
+  }
+  return binaries;
+}
+
 function renderPackageJson(options: ScaffoldOptions): string {
   const projectName = path.basename(path.resolve(options.dir));
   const deps: Record<string, string> = {
-    '@shukoilab/shukoi': '^1.0.0',
+    '@shukoilab/shukoi': `^${pkg.version}`,
     hono: '^4.13.9 || ^5.0.0',
     zod: '^4.6.0',
   };
@@ -420,25 +459,78 @@ function renderPackageJson(options: ScaffoldOptions): string {
   const scripts: Record<string, string> = {
     typecheck: options.runtime === 'deno' ? 'deno check src/index.ts' : 'tsc --noEmit',
   };
+  const dockerDeployCmd = `docker build -t ${projectName} .`;
 
   if (options.runtime === 'node') {
     deps['@hono/node-server'] = '^2.1.0';
     devDeps['@types/node'] = '^24.0.0 || ^26.0.0';
-    scripts.dev = 'node --watch --env-file=.env src/index.ts';
-    scripts.build = 'tsc -p tsconfig.json --noEmit false --outDir dist';
-    scripts.start = 'node dist/index.js';
+    scripts.dev = 'node --watch --env-file-if-exists=.env src/index.ts';
+    scripts.build = 'tsc -p tsconfig.build.json';
+    scripts.start = 'node --env-file-if-exists=.env dist/index.js';
+    scripts.deploy = options.docker ? dockerDeployCmd : 'npm run verify && npm run build';
   } else if (options.runtime === 'bun') {
     devDeps['@types/bun'] = 'latest';
     scripts.dev = 'bun --hot src/index.ts';
+    scripts.build = 'bun build src/index.ts --outdir dist --target bun';
     scripts.start = 'bun run src/index.ts';
+    scripts.deploy = options.docker ? dockerDeployCmd : 'npm run verify && npm run build';
+  } else if (options.runtime === 'deno') {
+    scripts.dev =
+      'deno run --watch --env-file=.env --allow-net --allow-env --allow-read src/index.ts';
+    scripts.build = 'deno bundle --outdir dist --platform deno src/index.ts';
+    scripts.start = 'deno run --allow-net --allow-env --allow-read src/index.ts';
+    scripts.deploy = options.docker ? dockerDeployCmd : 'deno deploy';
+  } else if (options.runtime === 'cloudflare') {
+    devDeps.wrangler = '^4.173.1';
+    scripts.dev = 'wrangler dev';
+    scripts.build = 'wrangler deploy --dry-run --outdir dist';
+    scripts.start = 'wrangler dev --local';
+    scripts.deploy = 'wrangler deploy';
   } else if (options.runtime === 'vercel') {
     deps['@hono/vercel'] = '^1.0.0';
+    scripts.dev = 'vercel dev';
+    scripts.build = 'tsc -p tsconfig.build.json';
+    scripts.start = 'vercel dev --listen 3000';
+    scripts.deploy = 'vercel --prod';
   } else if (options.runtime === 'aws-lambda') {
     deps['@hono/aws-lambda'] = '^1.0.0';
+    scripts.dev = 'sam local start-api';
+    scripts.build = 'tsc -p tsconfig.build.json';
+    scripts.start = 'sam local start-api --port 3000';
+    scripts.deploy = 'npm run build && sam deploy --guided';
   } else if (options.runtime === 'lambda-edge') {
     deps['@hono/lambda-edge'] = '^1.0.0';
+    scripts.dev = 'tsc -p tsconfig.build.json --watch';
+    scripts.build = 'tsc -p tsconfig.build.json';
+    scripts.start =
+      "node --env-file-if-exists=.env -e \"import('./dist/index.js').then((m) => console.log('Lambda@Edge handler ready:', typeof m.handler))\"";
+    scripts.deploy = 'npm run verify && npm run build';
   } else if (options.runtime === 'netlify') {
     deps['@hono/netlify'] = '^1.0.0';
+    scripts.dev = 'netlify dev';
+    scripts.build = 'tsc -p tsconfig.build.json';
+    scripts.start = 'netlify dev';
+    scripts.deploy = 'netlify deploy --prod';
+  } else if (options.runtime === 'fastly') {
+    scripts.dev = 'fastly compute serve';
+    scripts.build = 'fastly compute build';
+    scripts.start = 'fastly compute serve';
+    scripts.deploy = 'fastly compute publish';
+  } else if (options.runtime === 'universal') {
+    scripts.dev =
+      options.pm === 'bun'
+        ? 'bun --hot src/index.ts'
+        : options.pm === 'deno'
+          ? 'deno serve --watch --allow-net --allow-env --port 3000 src/index.ts'
+          : 'tsc -p tsconfig.build.json --watch';
+    scripts.build = 'tsc -p tsconfig.build.json';
+    scripts.start =
+      options.pm === 'bun'
+        ? 'bun run src/index.ts'
+        : options.pm === 'deno'
+          ? 'deno serve --allow-net --allow-env --port 3000 src/index.ts'
+          : 'node --env-file-if-exists=.env dist/index.js';
+    scripts.deploy = 'npm run verify && npm run build';
   }
 
   if (options.openapi) {
@@ -489,6 +581,14 @@ function renderPackageJson(options: ScaffoldOptions): string {
       scripts,
       dependencies: deps,
       devDependencies: devDeps,
+      ...(options.runtime === 'cloudflare'
+        ? {
+            allowScripts: {
+              esbuild: false,
+              workerd: false,
+            },
+          }
+        : {}),
     },
     null,
     2,
@@ -566,7 +666,8 @@ LOG_LEVEL=info
           moduleResolution: 'NodeNext',
           rootDir: 'src',
           ...(runtimeTypes ? { types: runtimeTypes } : {}),
-          ...(options.runtime === 'deno' ? { allowImportingTsExtensions: true } : {}),
+          allowImportingTsExtensions: true,
+          rewriteRelativeImportExtensions: true,
           strict: true,
           noUncheckedIndexedAccess: true,
           exactOptionalPropertyTypes: true,
@@ -580,6 +681,24 @@ LOG_LEVEL=info
       2,
     )}\n`,
   );
+
+  if (TSC_BUILD_RUNTIMES.has(options.runtime)) {
+    files.set(
+      'tsconfig.build.json',
+      `${JSON.stringify(
+        {
+          extends: './tsconfig.json',
+          compilerOptions: {
+            noEmit: false,
+            outDir: 'dist',
+          },
+          exclude: ['src/**/*.test.ts'],
+        },
+        null,
+        2,
+      )}\n`,
+    );
+  }
 
   if (options.vitest) {
     files.set('src/routes.test.ts', renderRoutesTestTs(options));
@@ -600,7 +719,7 @@ export default defineConfig({
         `import { defineConfig } from 'vitest/config';
 
 export default defineConfig({
-  test: { environment: 'node' },
+  test: { environment: 'node', exclude: ['dist/**', 'node_modules/**'] },
 });
 `,
       );
@@ -627,6 +746,7 @@ export default defineConfig({
   }
 
   if (options.knip) {
+    const ignoredBinaries = getKnipIgnoredBinaries(options);
     files.set(
       'knip.json',
       `${JSON.stringify(
@@ -637,6 +757,7 @@ export default defineConfig({
             : {}),
           project: ['src/**/*.ts'],
           ignoreDependencies: ['hono'],
+          ...(ignoredBinaries.length > 0 ? { ignoreBinaries: ignoredBinaries } : {}),
         },
         null,
         2,
@@ -710,10 +831,12 @@ language = "javascript"
       'deno.json',
       `${JSON.stringify(
         {
-          nodeModulesDir: 'auto',
+          nodeModulesDir: options.pm === 'deno' ? 'auto' : 'manual',
           tasks: {
             dev: 'deno run --watch --env-file=.env --allow-net --allow-env --allow-read src/index.ts',
+            build: 'deno bundle --outdir dist --platform deno src/index.ts',
             start: 'deno run --allow-net --allow-env --allow-read src/index.ts',
+            deploy: options.docker ? `docker build -t ${projectName} .` : 'deno deploy',
           },
         },
         null,

@@ -1,7 +1,7 @@
 import type { Context, MiddlewareHandler } from 'hono';
 import { env, getRuntimeKey } from 'hono/adapter';
 import { z } from 'zod';
-import { StartupContractError } from './errors.js';
+import { AppError, StartupContractError } from './errors.js';
 import {
   DEFAULT_REDACT_KEYS,
   type EnvironmentMode,
@@ -42,6 +42,25 @@ export type ReadinessCheckFn = () => Promise<ReadinessCheckResult> | ReadinessCh
 
 const SEMVER_REGEX = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/;
 const STATELESS_EDGE_RUNTIMES = new Set(['workerd', 'fastly', 'edge-light']);
+const SERVER_ENV_RUNTIMES = new Set(['node', 'bun', 'deno']);
+
+/**
+ * Returns true when the current runtime is a short-lived stateless edge isolate.
+ *
+ * @purpose Guards fail-closed production defaults and forbids global-scope timers on edge isolates.
+ */
+export function isStatelessEdgeRuntime(runtimeKey: string = getRuntimeKey()): boolean {
+  return STATELESS_EDGE_RUNTIMES.has(runtimeKey);
+}
+
+/**
+ * Returns true when the current runtime provides eager startup process environment variables.
+ *
+ * @purpose Prevents `createApp()` from crashing at boot on edge runtimes where `c.env` is request-scoped.
+ */
+export function shouldValidateEnvAtBoot(runtimeKey: string = getRuntimeKey()): boolean {
+  return SERVER_ENV_RUNTIMES.has(runtimeKey);
+}
 
 function readGlobalEnv(key: string): string | undefined {
   const proc = (globalThis as { process?: { env?: Record<string, string | undefined> } }).process;
@@ -60,7 +79,9 @@ function readGlobalEnv(key: string): string | undefined {
 }
 
 /**
- * Resolves the active environment mode from explicit config or `NODE_ENV`.
+ * Resolves the active environment mode from explicit config, `NODE_ENV`, or runtime posture.
+ *
+ * @purpose Defaults stateless edge runtimes to fail-closed `'production'` when `NODE_ENV` is unset.
  */
 export function resolveEnvironmentMode(explicit?: EnvironmentMode): EnvironmentMode {
   if (explicit !== undefined) return explicit;
@@ -68,7 +89,7 @@ export function resolveEnvironmentMode(explicit?: EnvironmentMode): EnvironmentM
   if (raw === 'production' || raw === 'staging' || raw === 'test' || raw === 'development') {
     return raw;
   }
-  return 'development';
+  return STATELESS_EDGE_RUNTIMES.has(getRuntimeKey()) ? 'production' : 'development';
 }
 
 const RateLimitConfigSchema = z.union([
@@ -473,8 +494,24 @@ export function parseAppConfig<TEnv extends Record<string, unknown> = Record<str
   }) as ResolvedAppConfig<TEnv>;
 }
 
+function readStartupEnv(): Record<string, unknown> | undefined {
+  if (getRuntimeKey() === 'deno') {
+    const deno = (globalThis as { Deno?: { env?: { toObject?(): Record<string, string> } } }).Deno;
+    if (deno?.env?.toObject) {
+      try {
+        return deno.env.toObject();
+      } catch {
+        return undefined;
+      }
+    }
+  }
+  return (globalThis as { process?: { env?: Record<string, unknown> } }).process?.env;
+}
+
 /**
  * Validates runtime environment variables / platform bindings against `envSchema` with WeakMap caching.
+ *
+ * @throws `StartupContractError` during startup (`c === undefined`), or redacted `AppError` (500) per request.
  */
 export function resolveRuntimeEnv<TEnv extends Record<string, unknown>>(
   c: Context | undefined,
@@ -482,9 +519,7 @@ export function resolveRuntimeEnv<TEnv extends Record<string, unknown>>(
   cache: WeakMap<object, TEnv>,
 ): TEnv {
   const rawEnv =
-    c !== undefined
-      ? (env(c) as Record<string, unknown> | undefined)
-      : (globalThis as { process?: { env?: Record<string, unknown> } }).process?.env;
+    c !== undefined ? (env(c) as Record<string, unknown> | undefined) : readStartupEnv();
   const rawSource: Record<string, unknown> =
     typeof rawEnv === 'object' && rawEnv !== null ? rawEnv : {};
 
@@ -502,6 +537,15 @@ export function resolveRuntimeEnv<TEnv extends Record<string, unknown>>(
     const missing = parsed.error.issues
       .map((i) => `${i.path.join('.') || 'env'}: ${i.message}`)
       .join('; ');
+    if (c !== undefined) {
+      throw new AppError({
+        status: 500,
+        code: 'ERR_INVALID_ENV',
+        title: 'Internal Server Error',
+        detail: `Runtime environment validation failed: ${missing}`,
+        exposeDetail: false,
+      });
+    }
     throw new StartupContractError(
       'ERR_INVALID_ENV',
       `Runtime environment validation failed: ${missing}`,

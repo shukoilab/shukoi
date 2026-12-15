@@ -15,6 +15,7 @@ import {
   PayloadTooLargeError,
   RateLimitError,
   redactValue,
+  resolveEnvironmentMode,
   respond,
   ServiceUnavailableError,
   StartupContractError,
@@ -495,5 +496,83 @@ describe('Core contracts, startup validator, envelopes & logger', () => {
     expect(redacted.authorization).toBe('[REDACTED]');
     expect(redacted['x-ok']).toBe('yes');
     vi.restoreAllMocks();
+  });
+
+  it('defers envSchema on edge, defaults edge mode to production, reads Deno.env at boot, and emits redacted AppError(500) per request', async () => {
+    const origNav = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
+    const origNodeEnv = process.env.NODE_ENV;
+    delete process.env.NODE_ENV;
+
+    try {
+      // Simulate Cloudflare Workers with Node.js process polyfill present
+      Object.defineProperty(globalThis, 'navigator', {
+        value: { userAgent: 'Cloudflare-Workers' },
+        configurable: true,
+      });
+
+      expect(resolveEnvironmentMode()).toBe('production');
+
+      const setIntervalSpy = vi.spyOn(globalThis, 'setInterval');
+      const appEdge = await createApp({
+        meta: { title: 'Edge API', version: '1.0.0' },
+        environment: { envSchema: z.object({ SECRET: z.string().min(4) }) },
+        logger: false,
+      })
+        .register(
+          defineEndpoint({
+            id: 'secretEcho',
+            method: 'get',
+            path: '/secret',
+            summary: 'Secret',
+            handler: (_input, ctx) => ({ secret: ctx.env.SECRET }),
+          }),
+        )
+        .build();
+      expect(setIntervalSpy).not.toHaveBeenCalled();
+      setIntervalSpy.mockRestore();
+
+      expect(appEdge.config.environment.mode).toBe('production');
+
+      // Valid request binding succeeds and caches in WeakMap
+      const binding = { SECRET: 'abcd' };
+      const rOk = await appEdge.request('/secret', {}, binding);
+      expect(rOk.status).toBe(200);
+      expect(((await rOk.json()) as { data: { secret: string } }).data.secret).toBe('abcd');
+
+      // Missing request binding returns redacted 500 ERR_INVALID_ENV (AppError, not StartupContractError leak)
+      const rMissing = await appEdge.request('/secret', {}, {});
+      expect(rMissing.status).toBe(500);
+      const errBody = (await rMissing.json()) as { code: string; detail: string };
+      expect(errBody.code).toBe('ERR_INVALID_ENV');
+      expect(errBody.detail).toBe('An unexpected internal error occurred.');
+
+      await appEdge.dispose();
+
+      // Simulate Deno eager startup reading Deno.env.toObject()
+      Object.defineProperty(globalThis, 'navigator', {
+        value: { userAgent: 'Deno/2.1.0' },
+        configurable: true,
+      });
+      const origDeno = (globalThis as { Deno?: unknown }).Deno;
+      (globalThis as { Deno?: unknown }).Deno = {
+        env: {
+          get: () => undefined,
+          toObject: () => ({ DENO_TOKEN: 'tok-12345' }),
+        },
+      };
+      try {
+        const denoApp = await createApp({
+          meta: { title: 'Deno API', version: '1.0.0' },
+          environment: { mode: 'test', envSchema: z.object({ DENO_TOKEN: z.string().min(4) }) },
+        }).build();
+        await denoApp.dispose();
+      } finally {
+        if (origDeno !== undefined) (globalThis as { Deno?: unknown }).Deno = origDeno;
+        else delete (globalThis as { Deno?: unknown }).Deno;
+      }
+    } finally {
+      if (origNodeEnv !== undefined) process.env.NODE_ENV = origNodeEnv;
+      if (origNav) Object.defineProperty(globalThis, 'navigator', origNav);
+    }
   });
 });

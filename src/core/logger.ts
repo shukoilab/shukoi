@@ -221,11 +221,27 @@ function defaultEmit(entry: LogEntry, format: LogFormat): void {
 }
 
 /**
+ * Strips a configured `http.basePath` prefix on segment boundaries for path matching.
+ *
+ * @purpose Ensures route exemptions, probes, and log suppression match regardless of `basePath`.
+ */
+export function stripBasePath(fullPath: string, basePath: string): string {
+  if (basePath.length === 0 || basePath === '/') return fullPath;
+  const normalizedBase = basePath.endsWith('/') ? basePath.slice(0, -1) : basePath;
+  if (fullPath === normalizedBase) return '/';
+  if (fullPath.startsWith(`${normalizedBase}/`)) {
+    return fullPath.slice(normalizedBase.length);
+  }
+  return fullPath;
+}
+
+/**
  * Creates a zero-dependency, cycle-safe structured logger with < 5ns disabled-level short-circuit.
  */
 export function createLogger(
   config: LoggerConfig,
   bindings: Partial<Pick<LogEntry, 'requestId' | 'endpointId' | 'caller'>> = {},
+  basePath = '',
 ): StructuredLogger {
   const activePriority = config.enabled ? LEVEL_PRIORITY[config.level] : LEVEL_PRIORITY.silent;
   const redactSet = new Set(config.redactKeys.map((k) => k.toLowerCase()));
@@ -290,12 +306,17 @@ export function createLogger(
       }
     },
     child(nextBindings) {
-      return createLogger(config, { ...bindings, ...nextBindings });
+      return createLogger(config, { ...bindings, ...nextBindings }, basePath);
     },
     logRequest(reqEntry) {
       if (!config.enabled || activePriority >= LEVEL_PRIORITY.silent) return;
       if (config.requestLogs === 'none') return;
-      if (suppressSet.has(reqEntry.path) && activePriority > LEVEL_PRIORITY.debug) {
+      const normalizedPath =
+        basePath.length > 0 ? stripBasePath(reqEntry.path, basePath) : reqEntry.path;
+      if (
+        (suppressSet.has(reqEntry.path) || suppressSet.has(normalizedPath)) &&
+        activePriority > LEVEL_PRIORITY.debug
+      ) {
         return;
       }
 

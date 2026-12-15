@@ -6,6 +6,7 @@ import {
   type RateLimitStore,
   type ResolvedAppConfig,
   resolveRuntimeEnv,
+  shouldValidateEnvAtBoot,
 } from './config.js';
 import { createUnifiedContext, type UnifiedContext } from './context.js';
 import {
@@ -23,7 +24,7 @@ import {
   UnsupportedMediaTypeError,
   zodErrorToValidationError,
 } from './errors.js';
-import { createLogger, type StructuredLogger } from './logger.js';
+import { createLogger, type StructuredLogger, stripBasePath } from './logger.js';
 import { applyPerformanceMiddleware } from './performance.js';
 import { sendEnvelopeResponse } from './response.js';
 import {
@@ -173,6 +174,45 @@ function getLowercaseHeadersObject(headers: Headers): Record<string, string> {
   return out;
 }
 
+async function parseHttpBody(
+  c: Context,
+  inputContract: EndpointInputContract | undefined,
+): Promise<unknown> {
+  if (!inputContract?.body) return undefined;
+  const expectedContentType = inputContract.contentType ?? 'application/json';
+  const actualContentType = c.req.header('content-type') ?? '';
+  if (expectedContentType === 'application/json') {
+    if (!actualContentType.toLowerCase().includes('application/json')) {
+      if (actualContentType.length > 0 || !inputContract.body.isOptional()) {
+        throw new UnsupportedMediaTypeError('application/json');
+      }
+      return undefined;
+    }
+    try {
+      return await c.req.json();
+    } catch {
+      throw new BadRequestError('Malformed JSON request body.');
+    }
+  }
+  if (
+    expectedContentType === 'application/x-www-form-urlencoded' ||
+    expectedContentType === 'multipart/form-data'
+  ) {
+    if (!actualContentType.toLowerCase().includes(expectedContentType)) {
+      throw new UnsupportedMediaTypeError(expectedContentType);
+    }
+    return await c.req.parseBody();
+  }
+  return undefined;
+}
+
+interface RawEndpointInput {
+  readonly params?: Record<string, unknown>;
+  readonly query?: Record<string, unknown>;
+  readonly headers?: Record<string, unknown>;
+  readonly body?: unknown;
+}
+
 /**
  * Creates a new `shukoi` application builder with validated configuration, security defaults, and lifecycle hooks.
  *
@@ -183,11 +223,11 @@ export function createApp<TEnv extends Record<string, unknown> = Record<string, 
   hooks: ShukoiHooks<TEnv> = {},
 ): ShukoiAppBuilder<TEnv> {
   const config = parseAppConfig(rawConfig);
-  const logger = createLogger(config.logger);
+  const logger = createLogger(config.logger, {}, config.http.basePath);
   const envCache = new WeakMap<object, TEnv>();
 
   // Validate Node/Bun/Deno process env eagerly when envSchema is supplied
-  if (config.environment.envSchema !== undefined && typeof process !== 'undefined') {
+  if (config.environment.envSchema !== undefined && shouldValidateEnvAtBoot()) {
     resolveRuntimeEnv(undefined, config.environment.envSchema, envCache);
   }
 
@@ -212,14 +252,17 @@ export function createApp<TEnv extends Record<string, unknown> = Record<string, 
   let draining = false;
 
   const isStreamingRequest = (path: string, method: string): boolean =>
-    streamingRoutes.has(`${method.toUpperCase()}:${path}`);
+    streamingRoutes.has(`${method.toUpperCase()}:${stripBasePath(path, config.http.basePath)}`);
 
   const isCsrfExempt = (path: string, method: string): boolean =>
-    csrfExemptRoutes.has(`${method.toUpperCase()}:${path}`);
+    csrfExemptRoutes.has(`${method.toUpperCase()}:${stripBasePath(path, config.http.basePath)}`);
 
   const isProbePath = (path: string): boolean => {
     if (config.ops.probes === false || !config.ops.probes.enabled) return false;
-    return path === config.ops.probes.livenessPath || path === config.ops.probes.readinessPath;
+    const routePath = stripBasePath(path, config.http.basePath);
+    return (
+      routePath === config.ops.probes.livenessPath || routePath === config.ops.probes.readinessPath
+    );
   };
 
   applySecurityMiddleware(rootHono, config, rateLimitStore, {
@@ -290,14 +333,9 @@ export function createApp<TEnv extends Record<string, unknown> = Record<string, 
     });
   });
 
-  const executeEndpoint = async (
+  const executeEndpointCore = async (
     endpoint: AnyEndpointDefinition,
-    rawInput: {
-      readonly params?: Record<string, unknown>;
-      readonly query?: Record<string, unknown>;
-      readonly headers?: Record<string, unknown>;
-      readonly body?: unknown;
-    },
+    rawInputOrLoader: RawEndpointInput | (() => Promise<RawEndpointInput>),
     baseCtx: {
       readonly requestId: string;
       readonly caller: 'http' | 'mcp';
@@ -314,34 +352,7 @@ export function createApp<TEnv extends Record<string, unknown> = Record<string, 
       caller: baseCtx.caller,
     });
 
-    // Validate input schemas
-    let parsedParams: unknown;
-    let parsedQuery: unknown;
-    let parsedHeaders: unknown;
-    let parsedBody: unknown;
-
-    if (endpoint.input?.params) {
-      const res = endpoint.input.params.safeParse(rawInput.params ?? {});
-      if (!res.success) throw zodErrorToValidationError(res.error, 'params');
-      parsedParams = res.data;
-    }
-    if (endpoint.input?.query) {
-      const res = endpoint.input.query.safeParse(rawInput.query ?? {});
-      if (!res.success) throw zodErrorToValidationError(res.error, 'query');
-      parsedQuery = res.data;
-    }
-    if (endpoint.input?.headers) {
-      const res = endpoint.input.headers.safeParse(rawInput.headers ?? {});
-      if (!res.success) throw zodErrorToValidationError(res.error, 'headers');
-      parsedHeaders = res.data;
-    }
-    if (endpoint.input?.body) {
-      const res = endpoint.input.body.safeParse(rawInput.body);
-      if (!res.success) throw zodErrorToValidationError(res.error, 'body');
-      parsedBody = res.data;
-    }
-
-    // Build initial context (before guard)
+    // Enforce AuthN (guard) & AuthZ (requiredScopes) before body parsing or input validation
     const preGuardCtx = createUnifiedContext({
       requestId: baseCtx.requestId,
       caller: baseCtx.caller,
@@ -356,7 +367,6 @@ export function createApp<TEnv extends Record<string, unknown> = Record<string, 
 
     const principal = endpoint.guard ? await endpoint.guard(preGuardCtx) : undefined;
 
-    // Enforce requiredScopes identically across HTTP & MCP
     if (endpoint.requiredScopes && endpoint.requiredScopes.length > 0) {
       const granted = extractPrincipalScopes(principal);
       const missing = endpoint.requiredScopes.filter((s) => !granted.has(s));
@@ -396,6 +406,35 @@ export function createApp<TEnv extends Record<string, unknown> = Record<string, 
           ? { setHeader: (name: string, value: string) => baseCtx.raw?.header(name, value) }
           : {}),
       });
+    }
+
+    // Load & validate input schemas after auth and per-endpoint rate limit
+    const rawInput =
+      typeof rawInputOrLoader === 'function' ? await rawInputOrLoader() : rawInputOrLoader;
+    let parsedParams: unknown;
+    let parsedQuery: unknown;
+    let parsedHeaders: unknown;
+    let parsedBody: unknown;
+
+    if (endpoint.input?.params) {
+      const res = endpoint.input.params.safeParse(rawInput.params ?? {});
+      if (!res.success) throw zodErrorToValidationError(res.error, 'params');
+      parsedParams = res.data;
+    }
+    if (endpoint.input?.query) {
+      const res = endpoint.input.query.safeParse(rawInput.query ?? {});
+      if (!res.success) throw zodErrorToValidationError(res.error, 'query');
+      parsedQuery = res.data;
+    }
+    if (endpoint.input?.headers) {
+      const res = endpoint.input.headers.safeParse(rawInput.headers ?? {});
+      if (!res.success) throw zodErrorToValidationError(res.error, 'headers');
+      parsedHeaders = res.data;
+    }
+    if (endpoint.input?.body) {
+      const res = endpoint.input.body.safeParse(rawInput.body);
+      if (!res.success) throw zodErrorToValidationError(res.error, 'body');
+      parsedBody = res.data;
     }
 
     const start = performance.now();
@@ -468,41 +507,14 @@ export function createApp<TEnv extends Record<string, unknown> = Record<string, 
           const resolvedEnv = resolveRuntimeEnv(c, config.environment.envSchema, envCache);
           const clientIp = resolveClientIp(c, config.security.trustProxy);
 
-          let bodyPayload: unknown;
-          if (typedEndpoint.input?.body) {
-            const expectedContentType = typedEndpoint.input.contentType ?? 'application/json';
-            const actualContentType = c.req.header('content-type') ?? '';
-            if (expectedContentType === 'application/json') {
-              if (!actualContentType.toLowerCase().includes('application/json')) {
-                if (actualContentType.length > 0 || !typedEndpoint.input.body.isOptional()) {
-                  throw new UnsupportedMediaTypeError('application/json');
-                }
-              } else {
-                try {
-                  bodyPayload = await c.req.json();
-                } catch {
-                  throw new BadRequestError('Malformed JSON request body.');
-                }
-              }
-            } else if (
-              expectedContentType === 'application/x-www-form-urlencoded' ||
-              expectedContentType === 'multipart/form-data'
-            ) {
-              if (!actualContentType.toLowerCase().includes(expectedContentType)) {
-                throw new UnsupportedMediaTypeError(expectedContentType);
-              }
-              bodyPayload = await c.req.parseBody();
-            }
-          }
-
-          const result = await executeEndpoint(
+          const result = await executeEndpointCore(
             typedEndpoint,
-            {
+            async () => ({
               params: c.req.param() as Record<string, unknown>,
               query: getQueryObject(c),
               headers: getLowercaseHeadersObject(c.req.raw.headers),
-              body: bodyPayload,
-            },
+              body: await parseHttpBody(c, typedEndpoint.input),
+            }),
             {
               requestId: reqId,
               caller: 'http',
@@ -554,7 +566,8 @@ export function createApp<TEnv extends Record<string, unknown> = Record<string, 
         rateLimitStore,
         hooks,
         resolveEnv: (c) => resolveRuntimeEnv(c, config.environment.envSchema, envCache),
-        executeEndpoint,
+        executeEndpoint: (endpoint, rawInput, baseCtx) =>
+          executeEndpointCore(endpoint, rawInput, baseCtx),
       };
 
       for (const plugin of plugins) {

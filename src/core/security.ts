@@ -8,23 +8,39 @@ import { ipRestriction } from 'hono/ip-restriction';
 import { requestId } from 'hono/request-id';
 import { secureHeaders } from 'hono/secure-headers';
 import { timeout } from 'hono/timeout';
-import type { RateLimitEntry, RateLimitStore, ResolvedAppConfig } from './config.js';
+import {
+  isStatelessEdgeRuntime,
+  type RateLimitEntry,
+  type RateLimitStore,
+  type ResolvedAppConfig,
+} from './config.js';
 import { BadRequestError, ForbiddenError, PayloadTooLargeError, RateLimitError } from './errors.js';
 
 /**
- * Bounded LRU + TTL in-memory rate-limit store with `.unref()` background sweeper.
+ * Bounded LRU + TTL in-memory rate-limit store with lazy `.unref()` background sweeper.
  *
- * @purpose Prevents OOM attacks via unbounded IP maps and avoids zombie timers in Node/Bun/Deno.
+ * @purpose Prevents OOM attacks via unbounded IP maps, avoids global-scope timers on edge isolates, and prevents zombie timers in Node/Bun/Deno.
  */
 export class MemoryRateLimitStore implements RateLimitStore {
   private readonly buckets = new Map<string, RateLimitEntry>();
   private readonly maxEntries: number;
-  private readonly sweepTimer: ReturnType<typeof setInterval> | undefined;
+  private readonly sweepIntervalMs: number;
+  private sweepTimer: ReturnType<typeof setInterval> | undefined;
+  private disposed = false;
 
   constructor(maxEntries = 10_000, sweepIntervalMs = 60_000) {
     this.maxEntries = Math.max(1, maxEntries);
-    if (sweepIntervalMs > 0) {
-      const timer = setInterval(() => this.sweepExpired(), sweepIntervalMs);
+    this.sweepIntervalMs = sweepIntervalMs;
+  }
+
+  private ensureSweeperStarted(): void {
+    if (
+      this.sweepTimer === undefined &&
+      !this.disposed &&
+      this.sweepIntervalMs > 0 &&
+      !isStatelessEdgeRuntime()
+    ) {
+      const timer = setInterval(() => this.sweepExpired(), this.sweepIntervalMs);
       (timer as { unref?: () => void }).unref?.();
       this.sweepTimer = timer;
     }
@@ -35,6 +51,7 @@ export class MemoryRateLimitStore implements RateLimitStore {
   }
 
   increment(key: string, windowMs: number): RateLimitEntry {
+    this.ensureSweeperStarted();
     const now = Date.now();
     const existing = this.buckets.get(key);
 
@@ -90,8 +107,10 @@ export class MemoryRateLimitStore implements RateLimitStore {
   }
 
   dispose(): void {
+    this.disposed = true;
     if (this.sweepTimer !== undefined) {
       clearInterval(this.sweepTimer);
+      this.sweepTimer = undefined;
     }
     this.buckets.clear();
   }
@@ -348,6 +367,16 @@ export function applySecurityMiddleware(
     });
     app.use('*', async (c, next) => {
       if (options.isCsrfExempt(c.req.path, c.req.method)) {
+        await next();
+        return;
+      }
+      // Non-browser API requests lacking Content-Type, Origin, and Sec-Fetch-Site are not CSRF
+      // vectors; skip so Hono's `|| 'text/plain'` fallback does not block headerless POSTs.
+      if (
+        !c.req.header('content-type') &&
+        !c.req.header('origin') &&
+        !c.req.header('sec-fetch-site')
+      ) {
         await next();
         return;
       }

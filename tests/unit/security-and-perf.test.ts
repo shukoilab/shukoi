@@ -5,6 +5,7 @@ import {
   createStreamDeadline,
   defineEndpoint,
   isCdnCompressedRuntime,
+  type LogEntry,
   MemoryRateLimitStore,
   type RateLimitStore,
   registerGracefulShutdown,
@@ -255,6 +256,192 @@ describe('Security defaults, opt-outs, performance, probes & graceful shutdown',
       headers: { authorization: 'Bearer good' },
     });
     expect(r403.status).toBe(403);
+
+    await app.dispose();
+  });
+
+  it('allows headerless API POSTs while blocking cross-origin/form CSRF, respects basePath exemptions/suppressPaths, and runs guard before 415/400/422', async () => {
+    const logs: LogEntry[] = [];
+    let guardCalls = 0;
+
+    const app = await createApp({
+      meta: { title: 'Regression API', version: '1.0.0' },
+      environment: { mode: 'test' },
+      http: { basePath: '/api' },
+      logger: {
+        enabled: true,
+        level: 'info',
+        requestLogs: 'all',
+        suppressPaths: ['/healthz'],
+        sink: (entry) => logs.push(entry),
+      },
+      security: {
+        rateLimit: { limit: 10, windowMs: 60_000 },
+        timeout: 25,
+      },
+      performance: {
+        compression: { mode: 'enabled', threshold: 8 },
+      },
+    })
+      .register(
+        defineEndpoint({
+          id: 'pingPost',
+          method: 'post',
+          path: '/ping',
+          summary: 'Headerless POST',
+          handler: () => ({ pong: true }),
+        }),
+      )
+      .register(
+        defineEndpoint({
+          id: 'hook',
+          method: 'post',
+          path: '/hook',
+          summary: 'Webhook csrf:false under basePath',
+          csrf: false,
+          handler: () => ({ hook: true }),
+        }),
+      )
+      .register(
+        defineEndpoint({
+          id: 'streamSlow',
+          method: 'get',
+          path: '/stream',
+          summary: 'Streaming route under basePath skips timeout & compression',
+          responseMode: 'sse',
+          handler: async () => {
+            await new Promise((r) => setTimeout(r, 40));
+            return new Response('data: ok\n\n', {
+              headers: { 'content-type': 'text/event-stream' },
+            });
+          },
+        }),
+      )
+      .register(
+        defineEndpoint({
+          id: 'protectedPost',
+          method: 'post',
+          path: '/items',
+          summary: 'Auth-first POST',
+          csrf: false,
+          input: { body: z.object({ name: z.string().min(3) }) },
+          guard: (ctx) => {
+            guardCalls += 1;
+            const auth = ctx.headers.get('authorization');
+            if (auth === 'Bearer readonly') {
+              return { id: 'u1', scopes: ['read'] };
+            }
+            if (auth === 'Bearer writer') {
+              return { id: 'u1', scopes: ['write'] };
+            }
+            throw new UnauthorizedError();
+          },
+          requiredScopes: ['write'],
+          handler: ({ body }) => ({ name: body.name }),
+        }),
+      )
+      .build();
+
+    // S3: Headerless POST passes, while cross-origin / form POST without origin is blocked
+    expect((await app.request('/api/ping', { method: 'POST' })).status).toBe(200);
+    expect(
+      (
+        await app.request('/api/ping', {
+          method: 'POST',
+          headers: { origin: 'https://evil.example' },
+        })
+      ).status,
+    ).toBe(403);
+    expect(
+      (
+        await app.request('/api/ping', {
+          method: 'POST',
+          headers: { 'sec-fetch-site': 'cross-site' },
+        })
+      ).status,
+    ).toBe(403);
+    expect(
+      (
+        await app.request('/api/ping', {
+          method: 'POST',
+          headers: { 'content-type': 'text/plain' },
+          body: 'x',
+        })
+      ).status,
+    ).toBe(403);
+
+    // S4: basePath preserves csrf: false, /healthz probe rate-limit skip & suppressPaths, and streaming timeout skip
+    expect(
+      (
+        await app.request('/api/hook', {
+          method: 'POST',
+          headers: { 'content-type': 'text/plain' },
+          body: 'payload',
+        })
+      ).status,
+    ).toBe(200);
+    for (let i = 0; i < 12; i += 1) {
+      expect((await app.request('/api/healthz')).status).toBe(200);
+    }
+    expect(logs.some((l) => l.path === '/api/healthz')).toBe(false);
+
+    // Streaming route skips 25ms timeout and compression even under /api basePath
+    const streamRes = await app.request('/api/stream');
+    expect(streamRes.status).toBe(200);
+    expect(streamRes.headers.get('content-encoding')).toBeNull();
+
+    // S5: guard (401) & requiredScopes (403) run BEFORE 415/400/422, and guard executes once per request
+    const unauth415 = await app.request('/api/items', {
+      method: 'POST',
+      headers: { 'content-type': 'text/plain' },
+      body: 'bad',
+    });
+    expect(unauth415.status).toBe(401);
+
+    const forbid400 = await app.request('/api/items', {
+      method: 'POST',
+      headers: { authorization: 'Bearer readonly', 'content-type': 'application/json' },
+      body: '{invalid',
+    });
+    expect(forbid400.status).toBe(403);
+
+    const unauth422 = await app.request('/api/items', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: '{}',
+    });
+    expect(unauth422.status).toBe(401);
+
+    // Authorized caller still hits 415 -> 400 -> 422 -> 200 and guard only runs once
+    guardCalls = 0;
+    const auth415 = await app.request('/api/items', {
+      method: 'POST',
+      headers: { authorization: 'Bearer writer', 'content-type': 'text/plain' },
+      body: 'x',
+    });
+    expect(auth415.status).toBe(415);
+    expect(guardCalls).toBe(1);
+
+    const auth400 = await app.request('/api/items', {
+      method: 'POST',
+      headers: { authorization: 'Bearer writer', 'content-type': 'application/json' },
+      body: '{bad',
+    });
+    expect(auth400.status).toBe(400);
+
+    const auth422 = await app.request('/api/items', {
+      method: 'POST',
+      headers: { authorization: 'Bearer writer', 'content-type': 'application/json' },
+      body: JSON.stringify({ name: 'a' }),
+    });
+    expect(auth422.status).toBe(422);
+
+    const auth200 = await app.request('/api/items', {
+      method: 'POST',
+      headers: { authorization: 'Bearer writer', 'content-type': 'application/json' },
+      body: JSON.stringify({ name: 'valid-name' }),
+    });
+    expect(auth200.status).toBe(200);
 
     await app.dispose();
   });

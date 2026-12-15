@@ -229,7 +229,25 @@ describe('OpenAPI, MCP & CLI plugins', () => {
       expect(existsSync(path.join(nodeDir, 'Dockerfile'))).toBe(true);
       expect(existsSync(path.join(nodeDir, 'biome.json'))).toBe(true);
       expect(existsSync(path.join(nodeDir, 'knip.json'))).toBe(true);
+      expect(existsSync(path.join(nodeDir, 'tsconfig.build.json'))).toBe(true);
+      expect(existsSync(path.join(nodeDir, '.npmrc'))).toBe(false);
       expect(existsSync(path.join(nodeDir, 'AGENTS.md'))).toBe(true);
+      const rootPkg = JSON.parse(
+        readFileSync(path.resolve(import.meta.dirname, '../../package.json'), 'utf8'),
+      ) as {
+        version: string;
+      };
+      const nodePkg = JSON.parse(readFileSync(path.join(nodeDir, 'package.json'), 'utf8')) as {
+        dependencies: Record<string, string>;
+        scripts: Record<string, string>;
+        allowScripts?: Record<string, boolean>;
+      };
+      expect(nodePkg.dependencies['@shukoilab/shukoi']).toBe(`^${rootPkg.version}`);
+      expect(nodePkg.allowScripts).toBeUndefined();
+      expect(nodePkg.scripts.dev).toContain('--env-file-if-exists=.env');
+      expect(nodePkg.scripts.build).toBe('tsc -p tsconfig.build.json');
+      expect(nodePkg.scripts.start).toContain('--env-file-if-exists=.env');
+      expect(nodePkg.scripts.deploy).toContain('docker build');
       const agentsMd = readFileSync(path.join(nodeDir, 'AGENTS.md'), 'utf8');
       expect(agentsMd).toContain('@shukoilab/shukoi');
       expect(agentsMd).toContain('Zod v4');
@@ -257,6 +275,11 @@ describe('OpenAPI, MCP & CLI plugins', () => {
       });
       expect(existsSync(path.join(cfDir, 'wrangler.toml'))).toBe(true);
       expect(existsSync(path.join(cfDir, 'Dockerfile'))).toBe(false);
+      expect(existsSync(path.join(cfDir, '.npmrc'))).toBe(false);
+      const cfPkg = JSON.parse(readFileSync(path.join(cfDir, 'package.json'), 'utf8')) as {
+        allowScripts?: Record<string, boolean>;
+      };
+      expect(cfPkg.allowScripts).toEqual({ esbuild: false, workerd: false });
     } finally {
       await rm(tmpRoot, { recursive: true, force: true });
     }

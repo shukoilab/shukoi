@@ -124,9 +124,20 @@ describe('CLI E2E scaffold, install, verify, and live execution', () => {
 
       const indexTs = readFileSync(path.join(dir, 'src/index.ts'), 'utf8');
       const pkg = JSON.parse(readFileSync(path.join(dir, 'package.json'), 'utf8')) as {
+        scripts: Record<string, string>;
         dependencies: Record<string, string>;
         devDependencies: Record<string, string>;
+        allowScripts?: Record<string, boolean>;
       };
+
+      expect(existsSync(path.join(dir, '.npmrc'))).toBe(false);
+      expect(pkg.allowScripts).toEqual(
+        runtime === 'cloudflare' ? { esbuild: false, workerd: false } : undefined,
+      );
+      expect(pkg.scripts.dev).toBeTruthy();
+      expect(pkg.scripts.build).toBeTruthy();
+      expect(pkg.scripts.start).toBeTruthy();
+      expect(pkg.scripts.deploy).toBeTruthy();
 
       const isSelfHosted = runtime === 'node' || runtime === 'bun' || runtime === 'deno';
       expect(existsSync(path.join(dir, 'Dockerfile'))).toBe(isSelfHosted);
@@ -249,8 +260,23 @@ describe('CLI E2E scaffold, install, verify, and live execution', () => {
     );
     patchTarballDep(fullDir, tarballPath);
     execFileSync('npm', ['install', '--no-audit', '--no-fund'], { cwd: fullDir, stdio: 'pipe' });
-    execFileSync('npm', ['run', 'verify'], { cwd: fullDir, stdio: 'pipe' });
     execFileSync('npm', ['run', 'build'], { cwd: fullDir, stdio: 'pipe' });
+    expect(existsSync(path.join(fullDir, 'dist/index.js'))).toBe(true);
+    expect(existsSync(path.join(fullDir, 'dist/routes.test.js'))).toBe(false);
+    execFileSync('npm', ['run', 'verify'], { cwd: fullDir, stdio: 'pipe' });
+
+    const devPort = await getFreePort();
+    const devChild = spawn('node', ['--env-file-if-exists=.env', 'src/index.ts'], {
+      cwd: fullDir,
+      env: { ...process.env, PORT: String(devPort), NODE_ENV: 'development' },
+      stdio: 'pipe',
+    });
+    try {
+      const devRes = await waitForHealthz(`http://127.0.0.1:${devPort}`);
+      expect(devRes.status).toBe(200);
+    } finally {
+      await stopChild(devChild);
+    }
 
     const port1 = await getFreePort();
     const child1 = spawn('node', ['dist/index.js'], {
@@ -361,6 +387,8 @@ describe('CLI E2E scaffold, install, verify, and live execution', () => {
     };
     execFileSync(bunBin, ['install'], { cwd: bunDir, env: bunEnv, stdio: 'pipe' });
     execFileSync(bunBin, ['run', 'verify'], { cwd: bunDir, env: bunEnv, stdio: 'pipe' });
+    execFileSync(bunBin, ['run', 'build'], { cwd: bunDir, env: bunEnv, stdio: 'pipe' });
+    expect(existsSync(path.join(bunDir, 'dist/index.js'))).toBe(true);
 
     const port = await getFreePort();
     const child = spawn(bunBin, ['run', 'src/index.ts'], {
@@ -396,10 +424,6 @@ describe('CLI E2E scaffold, install, verify, and live execution', () => {
       },
     );
     patchTarballDep(denoDir, tarballPath);
-    const denoJsonPath = path.join(denoDir, 'deno.json');
-    const denoJson = JSON.parse(readFileSync(denoJsonPath, 'utf8')) as Record<string, unknown>;
-    denoJson.nodeModulesDir = 'manual';
-    writeFileSync(denoJsonPath, `${JSON.stringify(denoJson, null, 2)}\n`);
     const denoEnv = {
       ...process.env,
       PATH: `${path.dirname(denoBin)}:${process.env.PATH ?? ''}`,
@@ -410,6 +434,8 @@ describe('CLI E2E scaffold, install, verify, and live execution', () => {
       stdio: 'pipe',
     });
     execFileSync('npm', ['run', 'verify'], { cwd: denoDir, env: denoEnv, stdio: 'pipe' });
+    execFileSync('npm', ['run', 'build'], { cwd: denoDir, env: denoEnv, stdio: 'pipe' });
+    expect(existsSync(path.join(denoDir, 'dist/index.js'))).toBe(true);
 
     const port = await getFreePort();
     const child = spawn(
@@ -431,12 +457,14 @@ describe('CLI E2E scaffold, install, verify, and live execution', () => {
       };
       expect(hello.ok).toBe(true);
       expect(hello.data.message).toBe('Hello, deno-e2e!');
+      expect((await fetch(`${base}/openapi.json`)).status).toBe(200);
+      expect((await fetch(`${base}/docs`)).status).toBe(200);
     } finally {
       await stopChild(child);
     }
   }, 120_000);
 
-  it('installs and verifies Cloudflare Workers (workerd) and all edge/serverless runtimes', () => {
+  it('installs, verifies, builds, and executes Cloudflare Workers (wrangler dev) and all edge/serverless runtimes', async () => {
     const cloudEdgeRuntimes = [
       'cloudflare',
       'vercel',
@@ -447,14 +475,244 @@ describe('CLI E2E scaffold, install, verify, and live execution', () => {
       'universal',
     ] as const;
 
+    const npmMajor = Number.parseInt(
+      execFileSync('npm', ['--version'], { encoding: 'utf8' }).trim().split('.')[0] ?? '0',
+      10,
+    );
+    const installArgs = [
+      'install',
+      '--no-audit',
+      '--no-fund',
+      ...(npmMajor >= 12 ? ['--strict-allow-scripts'] : []),
+    ];
+
+    const runNodeScript = (cwd: string, script: string, envExtra: Record<string, string> = {}) =>
+      execFileSync('node', ['--input-type=module', '-e', script], {
+        cwd,
+        env: { ...process.env, ...envExtra },
+        encoding: 'utf8',
+      });
+
     for (const runtime of cloudEdgeRuntimes) {
       const dir = path.join(tmpRoot, `e2e-${runtime}`);
       execFileSync('node', [CLI_PATH, 'init', dir, '--runtime', runtime, '--yes', '--no-install'], {
         stdio: 'pipe',
       });
       patchTarballDep(dir, tarballPath);
-      execFileSync('npm', ['install', '--no-audit', '--no-fund'], { cwd: dir, stdio: 'pipe' });
+      execFileSync('npm', installArgs, { cwd: dir, stdio: 'pipe' });
       execFileSync('npm', ['run', 'verify'], { cwd: dir, stdio: 'pipe' });
+
+      if (runtime === 'fastly') {
+        execFileSync(
+          './node_modules/.bin/tsc',
+          ['-p', 'tsconfig.json', '--noEmit', 'false', '--outDir', 'dist'],
+          {
+            cwd: dir,
+            stdio: 'pipe',
+          },
+        );
+      } else {
+        execFileSync('npm', ['run', 'build'], { cwd: dir, stdio: 'pipe' });
+      }
+      expect(existsSync(path.join(dir, 'dist/index.js'))).toBe(true);
+
+      if (runtime === 'cloudflare') {
+        const cfPort = await getFreePort();
+        const cfChild = spawn(
+          './node_modules/.bin/wrangler',
+          ['dev', '--port', String(cfPort), '--ip', '127.0.0.1', '--inspector-port', '0'],
+          {
+            cwd: dir,
+            env: { ...process.env, CI: 'true', WRANGLER_SEND_METRICS: 'false' },
+            stdio: 'pipe',
+          },
+        );
+        try {
+          const base = `http://127.0.0.1:${cfPort}`;
+          const hz = await waitForHealthz(base, 15_000);
+          expect(hz.status).toBe(200);
+          const hello = (await (await fetch(`${base}/hello?name=cf-e2e`)).json()) as {
+            ok: boolean;
+            data: { message: string };
+          };
+          expect(hello.ok).toBe(true);
+          expect(hello.data.message).toBe('Hello, cf-e2e!');
+          expect((await fetch(`${base}/openapi.json`)).status).toBe(200);
+          expect((await fetch(`${base}/docs`)).status).toBe(200);
+        } finally {
+          await stopChild(cfChild);
+        }
+      } else if (runtime === 'vercel') {
+        const out = runNodeScript(
+          dir,
+          `
+          const mod = await import('./dist/index.js');
+          const hz = await mod.GET(new Request('https://example.vercel.app/healthz'));
+          const hello = await mod.GET(new Request('https://example.vercel.app/hello?name=vercel-e2e'));
+          const body = await hello.json();
+          const docs = await mod.GET(new Request('https://example.vercel.app/docs'));
+          const mcp = await mod.POST(new Request('https://example.vercel.app/mcp', {
+            method: 'POST',
+            headers: { 'content-type': 'application/json', accept: 'application/json, text/event-stream' },
+            body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-03-26', capabilities: {}, clientInfo: { name: 'vercel', version: '1' } } }),
+          }));
+          if (hz.status !== 200 || hello.status !== 200 || body.data.message !== 'Hello, vercel-e2e!' || docs.status !== 200 || mcp.status !== 200) {
+            throw new Error('Unexpected Vercel response: ' + JSON.stringify({ hz: hz.status, hello: hello.status, body, docs: docs.status, mcp: mcp.status }));
+          }
+          console.log('VERCEL_OK');
+          `,
+        );
+        expect(out).toContain('VERCEL_OK');
+      } else if (runtime === 'aws-lambda') {
+        const out = runNodeScript(
+          dir,
+          `
+          const { Writable } = await import('node:stream');
+          globalThis.awslambda = {
+            streamifyResponse: (fn) => fn,
+            HttpResponseStream: {
+              from: (stream, meta) => {
+                stream.meta = meta;
+                return stream;
+              },
+            },
+          };
+          const mod = await import('./dist/index.js');
+          if (typeof mod.handler !== 'function') throw new Error('Expected Lambda handler function');
+          const invoke = async (rawPath, rawQueryString, queryStringParameters = {}) => {
+            const chunks = [];
+            const stream = new Writable({
+              write(chunk, _encoding, callback) {
+                chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+                callback();
+              },
+            });
+            await mod.handler(
+              {
+                version: '2.0',
+                routeKey: '$default',
+                rawPath,
+                rawQueryString,
+                headers: { host: 'example.lambda-url.us-east-1.on.aws' },
+                queryStringParameters,
+                requestContext: { http: { method: 'GET', path: rawPath, sourceIp: '127.0.0.1' } },
+                isBase64Encoded: false,
+              },
+              stream,
+              {},
+            );
+            return { statusCode: stream.meta?.statusCode, body: Buffer.concat(chunks).toString('utf8') };
+          };
+          const hz = await invoke('/healthz', '');
+          const hello = await invoke('/hello', 'name=aws-lambda-e2e', { name: 'aws-lambda-e2e' });
+          const parsed = JSON.parse(hello.body);
+          if (hz.statusCode !== 200 || hello.statusCode !== 200 || parsed.data.message !== 'Hello, aws-lambda-e2e!') {
+            throw new Error('Unexpected AWS Lambda response: ' + JSON.stringify({ hz, hello }));
+          }
+          console.log('AWS_LAMBDA_OK');
+          `,
+          { NODE_ENV: 'development' },
+        );
+        expect(out).toContain('AWS_LAMBDA_OK');
+      } else if (runtime === 'lambda-edge') {
+        const out = runNodeScript(
+          dir,
+          `
+          const mod = await import('./dist/index.js');
+          const makeEvent = (uri, querystring = '') => ({
+            Records: [{
+              cf: {
+                config: { distributionDomainName: 'd111111abcdef8.cloudfront.net', distributionId: 'EDFDVBD6EXAMPLE', eventType: 'viewer-request', requestId: 'req-1' },
+                request: {
+                  clientIp: '127.0.0.1',
+                  headers: { host: [{ key: 'Host', value: 'd111111abcdef8.cloudfront.net' }] },
+                  method: 'GET',
+                  querystring,
+                  uri,
+                },
+              },
+            }],
+          });
+          const hz = await mod.handler(makeEvent('/healthz'));
+          const hello = await mod.handler(makeEvent('/hello', 'name=lambda-edge-e2e'));
+          const parsed = JSON.parse(hello.body);
+          if (hz.status !== '200' || hello.status !== '200' || parsed.data.message !== 'Hello, lambda-edge-e2e!') {
+            throw new Error('Unexpected Lambda@Edge response: ' + JSON.stringify({ hz, hello }));
+          }
+          console.log('LAMBDA_EDGE_OK');
+          `,
+        );
+        expect(out).toContain('LAMBDA_EDGE_OK');
+      } else if (runtime === 'netlify') {
+        const out = runNodeScript(
+          dir,
+          `
+          const mod = await import('./dist/index.js');
+          const hz = await mod.default(new Request('https://example.netlify.app/healthz'), { ip: '127.0.0.1' });
+          const hello = await mod.default(new Request('https://example.netlify.app/hello?name=netlify-e2e'), { ip: '127.0.0.1' });
+          const body = await hello.json();
+          const docs = await mod.default(new Request('https://example.netlify.app/docs'), { ip: '127.0.0.1' });
+          if (hz.status !== 200 || hello.status !== 200 || body.data.message !== 'Hello, netlify-e2e!' || docs.status !== 200) {
+            throw new Error('Unexpected Netlify response: ' + JSON.stringify({ hz: hz.status, hello: hello.status, body, docs: docs.status }));
+          }
+          console.log('NETLIFY_OK');
+          `,
+        );
+        expect(out).toContain('NETLIFY_OK');
+      } else if (runtime === 'fastly') {
+        const out = runNodeScript(
+          dir,
+          `
+          let fetchListener;
+          globalThis.fastly = {};
+          globalThis.addEventListener = (type, fn) => {
+            if (type === 'fetch') fetchListener = fn;
+          };
+          await import('./dist/index.js');
+          if (typeof fetchListener !== 'function') throw new Error('Expected ServiceWorker fetch listener');
+          const dispatch = async (req) => {
+            let responsePromise;
+            fetchListener({
+              request: req,
+              respondWith(p) { responsePromise = Promise.resolve(p); },
+              waitUntil() {},
+            });
+            return responsePromise;
+          };
+          const hz = await dispatch(new Request('https://example.edgecompute.app/healthz'));
+          const hello = await dispatch(new Request('https://example.edgecompute.app/hello?name=fastly-e2e'));
+          const body = await hello.json();
+          const docs = await dispatch(new Request('https://example.edgecompute.app/docs'));
+          if (hz.status !== 200 || hello.status !== 200 || body.data.message !== 'Hello, fastly-e2e!' || docs.status !== 200) {
+            throw new Error('Unexpected Fastly response: ' + JSON.stringify({ hz: hz.status, hello: hello.status, body, docs: docs.status }));
+          }
+          console.log('FASTLY_OK');
+          `,
+          { NODE_ENV: '' },
+        );
+        expect(out).toContain('FASTLY_OK');
+      } else if (runtime === 'universal') {
+        const out = runNodeScript(
+          dir,
+          `
+          const mod = await import('./dist/index.js');
+          const hz = await mod.default.fetch(new Request('http://localhost/healthz'));
+          const hello = await mod.default.fetch(new Request('http://localhost/hello?name=universal-e2e'));
+          const body = await hello.json();
+          const docs = await mod.default.fetch(new Request('http://localhost/docs'));
+          const mcp = await mod.default.fetch(new Request('http://localhost/mcp', {
+            method: 'POST',
+            headers: { 'content-type': 'application/json', accept: 'application/json, text/event-stream' },
+            body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-03-26', capabilities: {}, clientInfo: { name: 'universal', version: '1' } } }),
+          }));
+          if (hz.status !== 200 || hello.status !== 200 || body.data.message !== 'Hello, universal-e2e!' || docs.status !== 200 || mcp.status !== 200) {
+            throw new Error('Unexpected Universal response: ' + JSON.stringify({ hz: hz.status, hello: hello.status, body, docs: docs.status, mcp: mcp.status }));
+          }
+          console.log('UNIVERSAL_OK');
+          `,
+        );
+        expect(out).toContain('UNIVERSAL_OK');
+      }
     }
-  }, 240_000);
+  }, 360_000);
 });
